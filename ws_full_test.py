@@ -4,6 +4,7 @@ Tests: connect → subscribe → receive event → 5-event burst → re-subscrib
 """
 
 import asyncio
+import os
 import json
 import sys
 import httpx
@@ -11,8 +12,12 @@ import httpx
 sys.path.insert(0, ".")
 from amarwave import AmarWave
 
-APP_KEY    = "bb33c993bf087098b7760bd6ea4fbbfb"
-APP_SECRET = "0d5e2bdb023758ff57cd544983370dbce4c47f697b218dae1e89dfe3f8a836bd"
+APP_KEY    = os.environ.get("AMARWAVE_APP_KEY")
+APP_SECRET = os.environ.get("AMARWAVE_APP_SECRET")
+
+if not APP_KEY or not APP_SECRET:
+    sys.exit("Set AMARWAVE_APP_KEY and AMARWAVE_APP_SECRET first.")
+
 CHANNEL    = "ws-stability-test"
 API_URL    = "https://amarwave.com/api/v1/trigger"
 
