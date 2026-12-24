@@ -64,5 +64,5 @@ class EventEmitter:
         """Fire all listeners for `event` with `data`."""
         for fn in list(self._listeners.get(event, [])):
             fn(data)
-        for fn in list(self._globals):
-            fn(event, data)
+        for global_fn in list(self._globals):
+            global_fn(event, data)

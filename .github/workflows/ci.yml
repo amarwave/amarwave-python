@@ -26,10 +26,10 @@ jobs:
         run: pip install -e ".[dev]"
 
       - name: Type check
-        run: mypy amarwave --ignore-missing-imports || true
+        run: mypy amarwave --ignore-missing-imports
 
       - name: Run tests
-        run: pytest || true
+        run: pytest
 
   publish:
     name: Publish to PyPI

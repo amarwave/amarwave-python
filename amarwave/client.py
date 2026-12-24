@@ -87,7 +87,7 @@ class AmarWave(EventEmitter):
         self._stop:            bool                = False
         self._conn_failed:     bool                = False   # set when max retries exhausted
         self._connected:       asyncio.Event       = asyncio.Event()
-        self._recv_task:       asyncio.Task | None = None
+        self._recv_task:       asyncio.Task[None] | None = None
         self._last_msg_time:   float               = 0.0     # monotonic time of last received frame
         self._pong_received:   asyncio.Event       = asyncio.Event()
 
@@ -149,7 +149,7 @@ class AmarWave(EventEmitter):
 
         await self._handle_message(msg)
 
-    async def _handle_message(self, msg: dict) -> None:
+    async def _handle_message(self, msg: dict[str, Any]) -> None:
         event   = msg.get("event", "")
         channel = msg.get("channel", "")
         data    = msg.get("data")
@@ -174,17 +174,17 @@ class AmarWave(EventEmitter):
             self._pong_received.set()   # unblock any listen() waiting for pong
 
         elif event == "amarwave_internal:subscription_succeeded":
-            ch = self._channels.get(channel)
-            if ch:
-                ch.subscribed = True
-                ch._emit("subscribed", data)
-                await ch._flush_queue()
+            sub_ch = self._channels.get(channel)
+            if sub_ch:
+                sub_ch.subscribed = True
+                sub_ch._emit("subscribed", data)
+                await sub_ch._flush_queue()
                 logger.info("[AmarWave] Subscribed → %s", channel)
 
         elif event == "amarwave_internal:subscription_error":
-            ch = self._channels.get(channel)
-            if ch:
-                ch._emit("error", data)
+            sub_ch = self._channels.get(channel)
+            if sub_ch:
+                sub_ch._emit("error", data)
                 logger.warning("[AmarWave] Subscription error on %s: %s", channel, data)
 
         else:
@@ -327,7 +327,7 @@ class AmarWave(EventEmitter):
 
         await self._raw_send(payload)
 
-    async def _server_auth(self, ch: Channel, payload: dict) -> None:
+    async def _server_auth(self, ch: Channel, payload: dict[str, Any]) -> None:
         """Fetch auth token from server auth_endpoint."""
         headers = {"Content-Type": "application/json", **self.auth_headers}
         body    = {"socket_id": self.socket_id, "channel_name": ch.name}
@@ -384,7 +384,7 @@ class AmarWave(EventEmitter):
 
     # ─── Utilities ────────────────────────────────────────────────────────────
 
-    async def _raw_send(self, payload: dict) -> None:
+    async def _raw_send(self, payload: dict[str, Any]) -> None:
         if self._ws:
             try:
                 await self._ws.send(json.dumps(payload))
