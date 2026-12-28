@@ -1,6 +1,8 @@
 """Offline tests: the connection is replaced by a fake, nothing reaches a server."""
 import json
 
+import pytest
+
 from amarwave import AmarWave
 
 
@@ -56,3 +58,67 @@ async def test_events_reach_channel_and_global_listeners() -> None:
     ch.unbind_global()
     await aw._handle_message({"event": "message", "channel": "chat", "data": {}})
     assert len(got) == 2
+
+async def test_connecting_subscribes_once() -> None:
+    aw = AmarWave(app_key="test-key", app_secret="test-secret")
+    ws = FakeSocket()
+
+    async def fake_open() -> None:
+        aw._ws = ws
+        await aw._handle_message(
+            {"event": "amarwave:connection_established", "data": {"socket_id": "1.2"}}
+        )
+
+    aw._open = fake_open  # type: ignore[method-assign]
+    await aw.subscribe("presence-room")
+    assert len(ws.sent) == 1
+
+
+async def test_members() -> None:
+    aw, _ = await connected_client()
+    ch = await aw.subscribe("presence-room")
+    log: list = []
+    ch.bind("subscribed", lambda _: log.append(ch.member_count))
+    ch.bind("member_added", lambda m: log.append((m["user_id"], ch.member_count)))
+    ch.bind("member_removed", lambda m: log.append((m["user_id"], ch.member_count)))
+
+    async def server(event: str, data: dict) -> None:
+        await aw._handle_message(
+            {"event": f"amarwave_internal:{event}", "channel": ch.name, "data": data}
+        )
+
+    assert ch.me is not None
+    me = ch.me["user_id"]
+    await server("subscription_succeeded", {"presence": {"count": 1, "ids": [me], "hash": {me: {}}}})
+    await server("member_added", {"user_id": "ali", "user_info": {"name": "Ali"}})
+    assert ch.members["ali"] == {"name": "Ali"}
+    await server("member_removed", {"user_id": "ali"})
+    assert log == [1, ("ali", 2), ("ali", 1)]
+
+
+async def test_client_events() -> None:
+    aw, ws = await connected_client()
+    ch = await aw.subscribe("private-room")
+    assert await ch.send_client_event("typing") is False
+    ch.subscribed = True
+    assert await ch.send_client_event("typing", {"on": True}) is True
+    assert ws.sent[-1] == {"event": "client-typing", "channel": "private-room", "data": {"on": True}}
+    public = await aw.subscribe("chat")
+    with pytest.raises(ValueError):
+        await public.send_client_event("typing")
+
+
+async def test_asks_for_missed_events_after_a_reconnect() -> None:
+    aw, ws = await connected_client()
+    await aw.subscribe("chat")
+
+    async def last_id_after(msg: dict) -> str:
+        await aw._handle_message({"channel": "chat", "data": {}, **msg})
+        await aw._handle_message(
+            {"event": "amarwave:connection_established", "data": {"socket_id": "1.2"}}
+        )
+        return ws.sent[-1]["data"]["last_event_id"]
+
+    assert await last_id_after({"event": "amarwave_internal:subscription_succeeded", "id": "5-0"}) == "5-0"
+    assert await last_id_after({"event": "message", "id": "7-0"}) == "7-0"
+    assert await last_id_after({"event": "amarwave_internal:subscription_succeeded", "id": "9-0"}) == "7-0"

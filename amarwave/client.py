@@ -94,7 +94,7 @@ class AmarWave(EventEmitter):
     # ─── URLs ─────────────────────────────────────────────────────────────────
 
     def _ws_url(self) -> str:
-        params = urlencode({"app_key": self.app_key})
+        params = urlencode({"app_key": self.app_key, "members": 1})
         return f"{self._ws_base}/ws?{params}"
 
     def _api_url(self) -> str:
@@ -161,7 +161,7 @@ class AmarWave(EventEmitter):
             self._connected.set()
             logger.info("[AmarWave] Connected — socket_id=%s", self.socket_id)
             # Re-subscribe all channels (handles reconnect)
-            for ch in self._channels.values():
+            for ch in list(self._channels.values()):
                 ch.subscribed = False
                 await self._do_subscribe(ch)
 
@@ -177,6 +177,8 @@ class AmarWave(EventEmitter):
             sub_ch = self._channels.get(channel)
             if sub_ch:
                 sub_ch.subscribed = True
+                sub_ch._last_event_id = sub_ch._last_event_id or msg.get("id")
+                sub_ch._set_members(data)
                 sub_ch._emit("subscribed", data)
                 await sub_ch._flush_queue()
                 logger.info("[AmarWave] Subscribed → %s", channel)
@@ -187,9 +189,17 @@ class AmarWave(EventEmitter):
                 sub_ch._emit("error", data)
                 logger.warning("[AmarWave] Subscription error on %s: %s", channel, data)
 
+        elif event in ("amarwave_internal:member_added", "amarwave_internal:member_removed"):
+            sub_ch = self._channels.get(channel)
+            if sub_ch and isinstance(data, dict):
+                sub_ch._member_event(event.endswith("added"), data)
+
         else:
             # Dispatch to channel listeners
             if channel and channel in self._channels:
+                self._channels[channel]._last_event_id = (
+                    msg.get("id") or self._channels[channel]._last_event_id
+                )
                 self._channels[channel]._emit(event, data)
             # Also bubble to instance listeners
             self._emit(event, {"channel": channel, "data": data})
@@ -251,6 +261,7 @@ class AmarWave(EventEmitter):
             await self._connected.wait()
             if self._conn_failed:
                 raise ConnectionError("AmarWave connection failed — max retries reached")
+            return ch   # connecting has subscribed every channel, this one too
 
         await self._do_subscribe(ch)
         return ch
@@ -325,6 +336,10 @@ class AmarWave(EventEmitter):
             ch._emit("error", str(e))
             return
 
+        # After a reconnect the server first sends what this channel missed.
+        if ch._last_event_id:
+            payload["data"]["last_event_id"] = ch._last_event_id
+        ch._set_me(payload["data"].get("channel_data"))
         await self._raw_send(payload)
 
     async def _server_auth(self, ch: Channel, payload: dict[str, Any]) -> None:
@@ -384,12 +399,14 @@ class AmarWave(EventEmitter):
 
     # ─── Utilities ────────────────────────────────────────────────────────────
 
-    async def _raw_send(self, payload: dict[str, Any]) -> None:
+    async def _raw_send(self, payload: dict[str, Any]) -> bool:
         if self._ws:
             try:
                 await self._ws.send(json.dumps(payload))
+                return True
             except Exception as e:
                 logger.warning("[AmarWave] Send error: %s", e)
+        return False
 
     def _set_state(self, state: ConnectionState) -> None:
         self.state = state

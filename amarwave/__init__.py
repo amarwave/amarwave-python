@@ -1,5 +1,5 @@
 """
-AmarWave Python Client v2.0.0
+AmarWave Python Client v2.1.0
 Real-time WebSocket client for AmarWave servers.
 
 Example::
@@ -34,4 +34,4 @@ __all__ = [
     "CLUSTERS",
 ]
 
-__version__ = "2.0.2"
+__version__ = "2.1.0"

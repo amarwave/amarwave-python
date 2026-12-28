@@ -119,6 +119,24 @@ ch = await aw.subscribe("private-orders")
 
 ---
 
+## Who is online, client events and missed events
+
+```python
+room = await aw.subscribe("presence-room")
+
+room.bind("subscribed", lambda _: print(room.member_count, room.members, room.me))
+room.bind("member_added", lambda m: print("Joined", m["user_id"], m["user_info"]))
+room.bind("member_removed", lambda m: print("Left", m["user_id"]))
+
+# In an async function, after you joined
+await room.send_client_event("typing", {"on": True})
+room.bind("client-typing", lambda data: print(data["on"]))
+```
+
+`send_client_event` sends to the other members without your server. It works on `private-` and `presence-` channels and gives `False` when you are not subscribed yet.
+
+After a lost connection the package joins your channels again and gets the events it missed. AmarWave keeps about the last 500 events of a channel, for up to 24 hours.
+
 ## Django Integration
 
 ```python
