@@ -137,6 +137,39 @@ room.bind("client-typing", lambda data: print(data["on"]))
 
 After a lost connection the package joins your channels again and gets the events it missed. AmarWave keeps about the last 500 events of a channel, for up to 24 hours.
 
+## Send to one user
+
+```python
+# Your server: aw has the app_secret
+@app.post("/broadcasting/user-auth")
+async def user_auth(body: dict, user=Depends(current_user)):
+    return aw.authenticate_user(body["socket_id"], {"id": str(user.id), "name": user.name})
+
+await aw.send_to_user("42", "new-order", {"total": 90})
+await aw.disconnect_user("42")
+```
+
+Take the user from your own login, never from the request: whoever gets a signature for user 42 also gets the messages of user 42.
+
+`disconnect_user` closes every connection of the user on all devices, and the package does not reconnect by itself. The user can sign in again, unless your server refuses it.
+
+A Python client can sign in too. It asks `user_auth_endpoint`, with `auth_headers`:
+
+```python
+aw.user.bind("new-order", lambda order: print(order))
+await aw.signin()
+```
+
+## Cache channels
+
+Put `cache-` in front of a channel name, or `private-cache-` and `presence-cache-`. AmarWave keeps the last event for 30 minutes, and a new subscriber gets it at once. If there is none, you get `cache_miss`.
+
+```python
+price = await aw.subscribe("cache-price")
+price.bind("update", lambda data: print(data))
+price.bind("cache_miss", lambda _: print("No price yet"))
+```
+
 ## Django Integration
 
 ```python

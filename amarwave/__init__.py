@@ -1,5 +1,5 @@
 """
-AmarWave Python Client v2.1.1
+AmarWave Python Client v2.2.0
 Real-time WebSocket client for AmarWave servers.
 
 Example::
@@ -25,13 +25,15 @@ from .client  import AmarWave
 from .channel import Channel
 from .emitter import EventEmitter
 from .types   import ConnectionState, CLUSTERS
+from .user    import User
 
 __all__ = [
     "AmarWave",
     "Channel",
     "EventEmitter",
+    "User",
     "ConnectionState",
     "CLUSTERS",
 ]
 
-__version__ = "2.1.1"
+__version__ = "2.2.0"

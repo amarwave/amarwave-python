@@ -124,6 +124,55 @@ async def test_asks_for_missed_events_after_a_reconnect() -> None:
     assert await last_id_after({"event": "amarwave_internal:subscription_succeeded", "id": "9-0"}) == "7-0"
 
 
+async def test_signs_in_and_gets_user_events() -> None:
+    aw, ws = await connected_client()
+    got: list = []
+    aw.user.bind_global(lambda event, data: got.append((event, data)))
+
+    async def ask(url: str, body: dict) -> dict:
+        assert url == "/broadcasting/user-auth"
+        return aw.authenticate_user(body["socket_id"], {"id": 7})
+
+    aw._ask_server = ask  # type: ignore[method-assign]
+    await aw.signin()
+    assert ws.sent == [{"event": "amarwave:signin", "data": {
+        "auth": "test-key:1abe499751e2662e1149802e3e56e74b2418f089ac6ec6748e9421925482fd19", "user_data": '{"id": "7"}'}}]
+
+    channel = "#server-to-user-7"
+    ok = {"event": "amarwave:signin_success", "data": {"user_data": '{"id": "7"}'}}
+    await aw._handle_message(ok)
+    assert ws.sent[-1] == {"event": "amarwave:subscribe", "data": {"channel": channel}}
+    await aw._handle_message(
+        {"event": "amarwave_internal:subscription_succeeded", "channel": channel, "id": "5-0", "data": {}})
+    await aw._handle_message({"event": "order", "channel": channel, "id": "6-0", "data": {"n": 1}})
+    assert got == [("signed_in", {"id": "7"}), ("order", {"n": 1})]
+    assert aw.user.id == "7"
+
+    await aw._handle_message(ok)  # after a reconnect it asks for missed events
+    assert ws.sent[-1]["data"]["last_event_id"] == "6-0"
+    await aw._handle_message({"event": "amarwave:error", "data": {"message": "user sign-in failed"}})
+    assert got[-1] == ("error", "user sign-in failed")
+
+    await aw._handle_message({"event": "amarwave:disconnected", "data": {"code": 4009}})
+    await aw._on_close()
+    assert aw._stop and aw.user.id is None and aw._retries == 0
+
+
+async def test_cache_miss() -> None:
+    aw, _ = await connected_client()
+    got: list = []
+    (await aw.subscribe("cache-x")).bind("cache_miss", got.append)
+    await aw._handle_message({"event": "amarwave:cache_miss", "channel": "cache-x", "data": {}})
+    assert got == [None]
+
+
+def test_refuses_to_sign_unsafe_users() -> None:
+    aw = AmarWave(app_key="k", app_secret="s")
+    for socket_id, user in (("1.2:presence-x", {"id": "7"}), ("1.2", {}), ("1.2", {"id": "x" * 165})):
+        with pytest.raises(ValueError):
+            aw.authenticate_user(socket_id, user)
+
+
 @pytest.mark.parametrize("cluster", ["default", "eu", "local", "unknown"])
 def test_always_connects_with_tls(cluster: str) -> None:
     aw = AmarWave(app_key="test-key", cluster=cluster)
