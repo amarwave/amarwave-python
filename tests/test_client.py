@@ -122,3 +122,10 @@ async def test_asks_for_missed_events_after_a_reconnect() -> None:
     assert await last_id_after({"event": "amarwave_internal:subscription_succeeded", "id": "5-0"}) == "5-0"
     assert await last_id_after({"event": "message", "id": "7-0"}) == "7-0"
     assert await last_id_after({"event": "amarwave_internal:subscription_succeeded", "id": "9-0"}) == "7-0"
+
+
+@pytest.mark.parametrize("cluster", ["default", "eu", "local", "unknown"])
+def test_always_connects_with_tls(cluster: str) -> None:
+    aw = AmarWave(app_key="test-key", cluster=cluster)
+    assert aw._ws_url().startswith("wss://amarwave.com/ws?")
+    assert aw._api_url() == "https://amarwave.com/api/v1/trigger"

@@ -17,15 +17,10 @@ GlobalCallback = Callable[[str, Any], None]
 
 # ── Cluster map ───────────────────────────────────────────────────────────────
 
-ClusterName = Literal["default", "local", "eu", "us", "ap1", "ap2"]
+ClusterName = Literal["default", "eu", "us", "ap1", "ap2"]
 
 CLUSTERS: dict[str, dict[str, str]] = {
     "default": {
-        "ws": "ws://amarwave.com",
-        "wss": "wss://amarwave.com",
-        "api": "https://amarwave.com",
-    },
-    "local": {
         "ws": "ws://amarwave.com",
         "wss": "wss://amarwave.com",
         "api": "https://amarwave.com",
