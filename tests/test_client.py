@@ -1,5 +1,9 @@
 """Offline tests: the connection is replaced by a fake, nothing reaches a server."""
 import asyncio
+import base64
+import hmac
+import re
+import time
 import json
 
 import pytest
@@ -176,6 +180,22 @@ def test_refuses_to_sign_unsafe_users() -> None:
     for socket_id, user in (("1.2:presence-x", {"id": "7"}), ("1.2", {}), ("1.2", {"id": "x" * 165})):
         with pytest.raises(ValueError):
             aw.authenticate_user(socket_id, user)
+
+
+def test_allows_a_call() -> None:
+    aw = AmarWave(app_key="k", app_secret="s")
+    signed = aw.authorize_call({"to": [8, "সারা"], "video": True, "call_id": "c1", "user_id": "admin"}, 7)
+    call = signed["call"]
+    assert signed["auth"] == "k:" + hmac.new(b"s", f"call|{call}".encode(), "sha256").hexdigest()
+    assert re.fullmatch(r"[A-Za-z0-9_-]+", call)
+    order = json.loads(base64.urlsafe_b64decode(call + "=" * (-len(call) % 4)))
+    assert abs(time.time() - order.pop("time")) <= 2
+    assert order == {"user_id": "7", "to": ["8", "সারা"], "video": True, "call_id": "c1"}
+
+    for request, user in (({}, 7), ({"to": []}, 7), ({"to": "x"}, 7), ({"to": [["x"]]}, 7), ({"to": [""]}, 7),
+                          ({"to": ["x"] * 50}, 7), ({"to": ["8"]}, ""), ({"to": ["x" * 165]}, 7)):
+        with pytest.raises(ValueError):
+            aw.authorize_call(request, user)
 
 
 @pytest.mark.parametrize("cluster", ["default", "eu", "local", "unknown"])

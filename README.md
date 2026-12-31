@@ -190,6 +190,19 @@ aw.user.bind("new-order", lambda order: print(order))
 await aw.signin()
 ```
 
+## Audio and video calls
+
+```python
+# The page asks this address before a call
+@app.post("/call/auth")
+async def call_auth(body: dict, user=Depends(current_user)):
+    if not all(may_call(user, user_id) for user_id in body.get("to", [])):  # your own rule
+        raise HTTPException(403)
+    return aw.authorize_call(body, user.id)
+```
+
+Check everybody in `to`: without this, any user of yours can ring any other. Take the user from your own login, never from the request. The page uses [`amarwave-calls`](https://www.npmjs.com/package/amarwave-calls). Turn calls on in the settings of your app first.
+
 ## Cache channels
 
 Put `cache-` in front of a channel name, or `private-cache-` and `presence-cache-`. AmarWave keeps the last event for 30 minutes, and a new subscriber gets it at once. If there is none, you get `cache_miss`.

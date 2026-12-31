@@ -4,9 +4,11 @@ AmarWave — Main async client.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import random
+import time
 from collections.abc import Callable, Coroutine
 from typing import Any
 from urllib.parse import urlencode
@@ -459,6 +461,29 @@ class AmarWave(EventEmitter):
         user_data = json.dumps({**user, "id": user_id})
         signature = hmac_sha256(self.app_secret, f"{socket_id}::user::{user_data}")
         return {"auth": f"{self.app_key}:{signature}", "user_data": user_data}
+
+    def authorize_call(self, request: dict[str, Any], user_id: str | int) -> dict[str, str]:
+        """
+        Allow a user to call others with ``amarwave-calls``. Needs the App Secret.
+        ``request`` is what the browser sent: ``to``, ``video`` and ``call_id``. Take
+        the user from your own login, never from the request, and check first
+        whether this user may call everybody in ``to``.
+        """
+        if not self.app_secret:
+            raise ValueError("authorize_call() needs app_secret")
+        to = request.get("to")
+        if not isinstance(to, list) or not 1 <= len(to) <= 49:
+            raise ValueError("to must have 1 to 49 user IDs")
+        for value in (user_id, *to):
+            if not isinstance(value, (str, int)) or not 1 <= len(str(value).encode()) <= 164:
+                raise ValueError("A user ID must have 1 to 164 characters")
+        order = json.dumps({
+            "user_id": str(user_id), "to": [str(value) for value in to], "video": request.get("video") is True,
+            "call_id": str(request.get("call_id") or ""), "time": int(time.time()),
+        })
+        # As base64url it never contains a ":", so it can never pass as the signature of a channel.
+        call = base64.urlsafe_b64encode(order.encode()).decode().rstrip("=")
+        return {"auth": f"{self.app_key}:{hmac_sha256(self.app_secret, 'call|' + call)}", "call": call}
 
     # ─── Subscribe helpers ────────────────────────────────────────────────────
 
