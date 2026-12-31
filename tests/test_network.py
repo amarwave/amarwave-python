@@ -81,7 +81,8 @@ async def server() -> AsyncIterator[Server]:
 
 
 def client(port: int, **options: Any) -> AmarWave:
-    aw = AmarWave(app_key="YOUR_APP_KEY", **{"reconnect_delay": 0.01, "max_reconnect_delay": 0.05, **options})
+    quick = {"reconnect_delay": 0.01, "max_reconnect_delay": 0.05, "connect_timeout": 1}
+    aw = AmarWave(app_key="YOUR_APP_KEY", **{**quick, **options})
     aw._ws_base = f"ws://127.0.0.1:{port}"
     return aw
 
@@ -137,6 +138,7 @@ async def test_notices_a_dead_connection(server: Server) -> None:
     listening = asyncio.create_task(aw.listen())
     server.silent = True
     await until(lambda: aw.state != "connected")
+    await asyncio.sleep(0.3)   # the next try begins and gets no answer either
     server.silent = False
     await until(lambda: ch.subscribed)
     assert server.connections >= 2 and not listening.done()
