@@ -201,7 +201,7 @@ async def call_auth(body: dict, user=Depends(current_user)):
     return aw.authorize_call(body, user.id)
 ```
 
-Check everybody in `to`: without this, any user of yours can ring any other. Take the user from your own login, never from the request. The page uses [`amarwave-calls`](https://www.npmjs.com/package/amarwave-calls). Turn on calls in the dashboard first. [See the guide](https://amarwave.com/docs/calls-guide).
+Check everybody in `to`: without this, any user of yours can ring any other. Take the user from your own login, never from the request. The page uses `amarwave-js/calls` from [`amarwave-js`](https://www.npmjs.com/package/amarwave-js). Turn on calls in the dashboard first. [See the guide](https://amarwave.com/docs/calls-guide).
 
 ## Cache channels
 

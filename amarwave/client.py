@@ -464,7 +464,7 @@ class AmarWave(EventEmitter):
 
     def authorize_call(self, request: dict[str, Any], user_id: str | int) -> dict[str, str]:
         """
-        Allow a user to call others with ``amarwave-calls``. Needs the App Secret.
+        Allow a user to call others with ``amarwave-js/calls``. Needs the App Secret.
         ``request`` is what the browser sent: ``to``, ``video`` and ``call_id``. Take
         the user from your own login, never from the request, and check first
         whether this user may call everybody in ``to``.
