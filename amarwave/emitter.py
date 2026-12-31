@@ -3,10 +3,13 @@ AmarWave — EventEmitter base class.
 """
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from typing import Any
 
 from .types import EventCallback, GlobalCallback
+
+logger = logging.getLogger("amarwave")
 
 
 class EventEmitter:
@@ -61,8 +64,14 @@ class EventEmitter:
     # ── Emit ──────────────────────────────────────────────────────────────────
 
     def _emit(self, event: str, data: Any = None) -> None:
-        """Fire all listeners for `event` with `data`."""
+        """Fire all listeners for `event` with `data`. An error in one goes to the log and stops nothing."""
         for fn in list(self._listeners.get(event, [])):
-            fn(data)
+            try:
+                fn(data)
+            except Exception:
+                logger.exception("[AmarWave] Error in a listener of %r", event)
         for global_fn in list(self._globals):
-            global_fn(event, data)
+            try:
+                global_fn(event, data)
+            except Exception:
+                logger.exception("[AmarWave] Error in a global listener, event %r", event)

@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
+from collections.abc import Callable, Coroutine
 from typing import Any
 from urllib.parse import urlencode
 
@@ -22,6 +24,11 @@ from .user    import USER_CHANNEL, User
 logger = logging.getLogger("amarwave")
 
 USER_DISCONNECTED = 4009  # close code of the server after disconnect_user()
+CLOSE_TIMEOUT     = 3.0   # a dead connection never answers the closing
+
+
+class _AuthRefused(Exception):
+    """Your own server said no. Asking again would not help."""
 
 
 class AmarWave(EventEmitter):
@@ -56,9 +63,10 @@ class AmarWave(EventEmitter):
         user_auth_endpoint:  str   = "/broadcasting/user-auth",
         reconnect_delay:     float = 1.0,
         max_reconnect_delay: float = 30.0,
-        max_retries:         int   = 5,
-        activity_timeout:    float = 120.0,
-        pong_timeout:        float = 30.0,
+        max_retries:         int   = 0,
+        activity_timeout:    float = 25.0,
+        pong_timeout:        float = 15.0,
+        connect_timeout:     float = 20.0,
     ) -> None:
         super().__init__()
 
@@ -79,6 +87,7 @@ class AmarWave(EventEmitter):
         self.max_retries         = max_retries
         self.activity_timeout    = activity_timeout
         self.pong_timeout        = pong_timeout
+        self.connect_timeout     = connect_timeout
 
         # Public state
         self.socket_id: str | None   = None
@@ -93,10 +102,11 @@ class AmarWave(EventEmitter):
         self._signin:          bool                = False
         self._signin_task:     asyncio.Task[None] | None = None
         self._conn_failed:     bool                = False   # set when max retries exhausted
-        self._connected:       asyncio.Event       = asyncio.Event()
-        self._recv_task:       asyncio.Task[None] | None = None
-        self._last_msg_time:   float               = 0.0     # monotonic time of last received frame
-        self._pong_received:   asyncio.Event       = asyncio.Event()
+        self._connected:       asyncio.Event       = asyncio.Event()   # also set when it ended
+        self._ended:           asyncio.Event       = asyncio.Event()
+        self._wake:            asyncio.Event       = asyncio.Event()   # try again now
+        self._task:            asyncio.Task[None] | None = None
+        self._asking:          set[asyncio.Task[None]] = set()   # wait for your own server
 
     # ─── URLs ─────────────────────────────────────────────────────────────────
 
@@ -110,41 +120,116 @@ class AmarWave(EventEmitter):
     # ─── Connect ──────────────────────────────────────────────────────────────
 
     async def connect(self) -> None:
-        """Open the WebSocket connection (called automatically by subscribe)."""
+        """
+        Open the connection (called automatically by subscribe). Returns when it is
+        open, or when it ended because of ``max_retries`` or ``disconnect()``.
+        """
+        await self._start()
+        await self._connected.wait()
+
+    async def check_connection(self) -> bool:
+        """
+        See now whether the connection still works, and connect again if not, without
+        waiting for the next try. Gives ``True`` when it works.
+        """
+        ws = self._ws
+        if ws and self.state == "connected":
+            try:
+                await asyncio.wait_for(await ws.ping(), self.pong_timeout or None)
+                return True
+            except (ConnectionClosed, asyncio.TimeoutError):
+                ws.transport.abort()
+        self._wake.set()
+        return False
+
+    async def _start(self) -> None:
+        if self._task and not self._task.done():
+            if not self._stop:
+                return
+            await asyncio.wait({self._task})   # still closing
         self._stop = False
         self._conn_failed = False
-        self._connected.clear()
-        await self._open()
+        self._retries = 0
+        for event in (self._connected, self._ended, self._wake):
+            event.clear()
+        self._task = asyncio.create_task(self._run())
 
-    async def _open(self) -> None:
-        """Internal — open socket and start receive loop."""
-        self._set_state("connecting")
+    async def _run(self) -> None:
+        """One connection after the other, until disconnect() or max_retries."""
         try:
-            self._ws = await websockets.connect(self._ws_url())
-            logger.info("[AmarWave] WebSocket opened → %s", self._ws_url())
-            self._recv_task = asyncio.create_task(self._recv_loop())
-        except Exception as e:
-            logger.warning("[AmarWave] Connect failed: %s", e)
-            self._emit("error", e)
-            await self._schedule_reconnect()
+            while True:
+                self._set_state("connecting")
+                await self._session()
+                self._left()
+                if not self._stop and 0 < self.max_retries <= self._retries:
+                    logger.warning("[AmarWave] Max retries reached — giving up.")
+                    self._conn_failed = True
+                self._set_state("disconnected")
+                if self._stop or self._conn_failed:
+                    return
 
-    async def _recv_loop(self) -> None:
-        """Receive messages until the socket closes."""
+                delay = self._delay(self._retries)
+                self._retries += 1
+                logger.info("[AmarWave] Reconnecting in %.1fs (attempt %d)…", delay, self._retries)
+                try:
+                    await asyncio.wait_for(self._wake.wait(), delay)
+                    self._wake.clear()
+                    self._retries = 0
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            self._connected.set()   # unblock any subscribe() awaiting connection
+            self._ended.set()
+
+    async def _session(self) -> None:
+        """One connection, from opening to its end."""
         try:
-            async for raw in self._ws:
-                await self._handle_raw(raw)
+            async with websockets.connect(
+                self._ws_url(),
+                open_timeout=self.connect_timeout or None,
+                ping_interval=self.activity_timeout or None,
+                ping_timeout=self.pong_timeout or None,
+                close_timeout=CLOSE_TIMEOUT,
+            ) as ws:
+                self._ws = ws
+                logger.info("[AmarWave] WebSocket opened → %s", self._ws_url())
+                try:
+                    await self._handle_raw(await asyncio.wait_for(ws.recv(), self.connect_timeout or None))
+                    async for raw in ws:
+                        await self._handle_raw(raw)
+                finally:
+                    if ws.close_code == USER_DISCONNECTED:
+                        self._stop = True
         except ConnectionClosed as e:
             logger.warning("[AmarWave] Connection closed: %s", e)
         except Exception as e:
-            logger.warning("[AmarWave] Receive error: %s", e)
-        finally:
-            await self._on_close()
+            if isinstance(e, asyncio.TimeoutError):
+                e = TimeoutError("Connecting took too long")
+            logger.warning("[AmarWave] Connect failed: %s", e)
+            self._emit("error", e)
 
-    async def _handle_raw(self, raw: str) -> None:
-        self._last_msg_time = asyncio.get_event_loop().time()   # reset inactivity clock
+    def _left(self) -> None:
+        """Forget everything that belongs to the last connection."""
+        self._ws = None
+        self.socket_id = None
+        self.user._left()
+        self._connected.clear()
+        for task in self._asking:
+            task.cancel()
+        for ch in self._channels.values():
+            ch.subscribed = False
+
+    def _delay(self, tries: int) -> float:
+        """Doubles with each try. Partly random, so that not everybody comes back at the same moment."""
+        delay = min(self.reconnect_delay * 2 ** min(tries, 20), self.max_reconnect_delay)
+        return delay * random.uniform(0.5, 1)
+
+    async def _handle_raw(self, raw: str | bytes) -> None:
         try:
             msg = json.loads(raw)
-        except json.JSONDecodeError:
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
             return
 
         # data field may be a JSON string itself
@@ -154,7 +239,10 @@ class AmarWave(EventEmitter):
             except json.JSONDecodeError:
                 pass
 
-        await self._handle_message(msg)
+        try:
+            await self._handle_message(msg)
+        except Exception:   # one bad message must not end the connection
+            logger.exception("[AmarWave] Could not handle a message")
 
     async def _handle_message(self, msg: dict[str, Any]) -> None:
         event   = msg.get("event", "")
@@ -164,6 +252,7 @@ class AmarWave(EventEmitter):
         if event == "amarwave:connection_established":
             self.socket_id = data.get("socket_id") if isinstance(data, dict) else None
             self._retries  = 0
+            self._wake.clear()
             self._set_state("connected")
             self._connected.set()
             logger.info("[AmarWave] Connected — socket_id=%s", self.socket_id)
@@ -172,7 +261,7 @@ class AmarWave(EventEmitter):
                 ch.subscribed = False
                 await self._do_subscribe(ch)
             if self._signin:
-                self._signin_task = asyncio.create_task(self._do_signin())
+                self._begin_signin()
 
         elif event == "amarwave:signin_success" and isinstance(data, dict):
             user = json.loads(data["user_data"])
@@ -189,9 +278,6 @@ class AmarWave(EventEmitter):
             if msg_text.startswith("user sign-in"):
                 self.user._emit("error", msg_text)
             self._emit("error", Exception(msg_text))
-
-        elif event == "amarwave:pong":
-            self._pong_received.set()   # unblock any listen() waiting for pong
 
         elif event == "amarwave_internal:subscription_succeeded":
             sub_ch = self._channel_of(channel)
@@ -230,39 +316,19 @@ class AmarWave(EventEmitter):
         own = self.user._channel
         return self._channels.get(name) or (own if own and own.name == name else None)
 
-    async def _on_close(self) -> None:
-        self.socket_id = None
-        self.user._left()
-        self._connected.clear()
-        for ch in self._channels.values():
-            ch.subscribed = False
-        self._set_state("disconnected")
-        if not self._stop:
-            await self._schedule_reconnect()
-
-    async def _schedule_reconnect(self) -> None:
-        if self.max_retries > 0 and self._retries >= self.max_retries:
-            logger.warning("[AmarWave] Max retries reached — giving up.")
-            self._conn_failed = True
-            self._connected.set()   # unblock any subscribe() awaiting connection
-            return
-        delay = min(self.reconnect_delay * (2 ** self._retries), self.max_reconnect_delay)
-        self._retries += 1
-        logger.info("[AmarWave] Reconnecting in %.1fs (attempt %d)…", delay, self._retries)
-        await asyncio.sleep(delay)
-        if not self._stop:
-            await self._open()
-
     # ─── Disconnect ───────────────────────────────────────────────────────────
 
     async def disconnect(self) -> None:
         """Close the connection. No auto-reconnect after this."""
         self._stop = True
-        if self._recv_task:
-            self._recv_task.cancel()
-        if self._ws:
-            await self._ws.close()
-        self._set_state("disconnected")
+        if self._task and not self._task.done():
+            self._task.cancel()   # this closes the socket too
+            await asyncio.wait({self._task})
+        self._left()
+        if self.state != "disconnected":
+            self._set_state("disconnected")
+        self._connected.set()   # a task cancelled before its first step does not do this
+        self._ended.set()
 
     # ─── Subscribe ────────────────────────────────────────────────────────────
 
@@ -270,6 +336,9 @@ class AmarWave(EventEmitter):
         """
         Subscribe to a channel. Auto-connects if needed.
         Returns a Channel — safe to bind events and publish immediately.
+
+        Waits until the connection is open. Use ``asyncio.wait_for`` to wait not
+        longer than you want; the channel is then subscribed later, when it is open.
 
         Example::
 
@@ -283,11 +352,12 @@ class AmarWave(EventEmitter):
         self._channels[channel_name] = ch
 
         if self.state != "connected":
-            if self.state == "initialized":
-                asyncio.create_task(self._open())
-            await self._connected.wait()
-            if self._conn_failed:
-                raise ConnectionError("AmarWave connection failed — max retries reached")
+            await self.connect()
+            if self._conn_failed or self._stop:
+                self._channels.pop(channel_name, None)
+                raise ConnectionError(
+                    "AmarWave was disconnected" if self._stop
+                    else "AmarWave connection failed — max retries reached")
             return ch   # connecting has subscribed every channel, this one too
 
         await self._do_subscribe(ch)
@@ -346,23 +416,21 @@ class AmarWave(EventEmitter):
             await aw.signin()
         """
         self._signin = True
-        if self.state == "connected":
-            if self.user.id is None:
-                await self._do_signin()
-        elif self.state == "initialized" or self._stop:
+        if self.state == "initialized" or self._stop or self._ended.is_set():
             await self.connect()
+        elif self.state == "connected" and self.user.id is None:
+            self._begin_signin()
+
+    def _begin_signin(self) -> None:
+        if self._signin_task is None or self._signin_task.done():
+            self._signin_task = self._spawn(self._do_signin())
 
     async def _do_signin(self) -> None:
-        socket_id = self.socket_id
-        try:
-            signed = await self._ask_server(self.user_auth_endpoint, {"socket_id": socket_id})
-            message = {"auth": signed["auth"], "user_data": signed["user_data"]}
-        except Exception as e:
-            if socket_id == self.socket_id:
-                self.user._emit("error", str(e))
-            return
-        if socket_id == self.socket_id:   # not connected again meanwhile
-            await self._raw_send({"event": "amarwave:signin", "data": message})
+        signed = await self._ask(self.user_auth_endpoint, {}, lambda: self._signin,
+                                 lambda message: self.user._emit("error", message))
+        if signed:
+            await self._raw_send({"event": "amarwave:signin", "data": {
+                "auth": signed.get("auth"), "user_data": signed.get("user_data")}})
 
     async def send_to_user(self, user_id: str, event: str, data: Any = None) -> bool:
         """Send an event to every device on which a user is signed in. Needs the App Secret."""
@@ -395,95 +463,98 @@ class AmarWave(EventEmitter):
     # ─── Subscribe helpers ────────────────────────────────────────────────────
 
     async def _do_subscribe(self, ch: Channel) -> None:
-        name    = ch.name
-        payload: dict[str, Any] = {"event": "amarwave:subscribe", "data": {"channel": name}}
+        name = ch.name
+        data: dict[str, Any] = {}
 
-        try:
+        if name.startswith(("private-", "presence-")):
+            if not self.app_secret:
+                # May take long on a bad network, and must not hold up the other messages.
+                self._spawn(self._server_auth(ch))
+                return
+            signed = f"{self.socket_id}:{name}"
             if name.startswith("presence-"):
-                if self.app_secret:
-                    cd  = json.dumps({"user_id": generate_uid(), "user_info": {}})
-                    sig = hmac_sha256(self.app_secret, f"{self.socket_id}:{name}:{cd}")
-                    payload["data"]["auth"]         = f"{self.app_key}:{sig}"
-                    payload["data"]["channel_data"] = cd
-                else:
-                    await self._server_auth(ch, payload)
+                data["channel_data"] = json.dumps({"user_id": generate_uid(), "user_info": {}})
+                signed += f":{data['channel_data']}"
+            data["auth"] = f"{self.app_key}:{hmac_sha256(self.app_secret, signed)}"
 
-            elif name.startswith("private-"):
-                if self.app_secret:
-                    sig = hmac_sha256(self.app_secret, f"{self.socket_id}:{name}")
-                    payload["data"]["auth"] = f"{self.app_key}:{sig}"
-                else:
-                    await self._server_auth(ch, payload)
+        await self._send_subscribe(ch, data)
 
-        except Exception as e:
-            ch._emit("error", str(e))
-            return
-
+    async def _send_subscribe(self, ch: Channel, data: dict[str, Any]) -> None:
+        data = {"channel": ch.name, **data}
         # After a reconnect the server first sends what this channel missed.
         if ch._last_event_id:
-            payload["data"]["last_event_id"] = ch._last_event_id
-        ch._set_me(payload["data"].get("channel_data"))
-        await self._raw_send(payload)
+            data["last_event_id"] = ch._last_event_id
+        ch._set_me(data.get("channel_data"))
+        await self._raw_send({"event": "amarwave:subscribe", "data": data})
 
-    async def _server_auth(self, ch: Channel, payload: dict[str, Any]) -> None:
+    async def _server_auth(self, ch: Channel) -> None:
         """Fetch auth token from server auth_endpoint."""
-        payload["data"].update(await self._ask_server(
-            self.auth_endpoint, {"socket_id": self.socket_id, "channel_name": ch.name}))
+        signed = await self._ask(self.auth_endpoint, {"channel_name": ch.name},
+                                 lambda: self._channels.get(ch.name) is ch,
+                                 lambda message: ch._emit("error", message))
+        if signed:
+            await self._send_subscribe(ch, signed)
+
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        """Run something that belongs to this connection. It is cancelled when the connection ends."""
+        task = asyncio.create_task(work)
+        self._asking.add(task)
+        task.add_done_callback(self._asking.discard)
+        return task
+
+    async def _ask(
+        self, url: str, body: dict[str, Any], wanted: Callable[[], bool], failed: Callable[[str], None],
+    ) -> dict[str, Any] | None:
+        """
+        Ask your own server for a signature, on a bad network again and again, as long
+        as it is ``wanted``. A refusal is final. ``failed`` hears about the first
+        problem and about a refusal.
+        """
+        tries = 0
+        while wanted():
+            try:
+                signed = await self._ask_server(url, {"socket_id": self.socket_id, **body})
+                return signed if wanted() else None
+            except (_AuthRefused, httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
+                failed(str(e))
+                return None
+            except Exception as e:
+                message = str(e) or type(e).__name__
+                if tries == 0:
+                    failed(message)
+                logger.warning("[AmarWave] %s, trying again", message)
+            await asyncio.sleep(self._delay(tries))
+            tries += 1
+        return None
 
     async def _ask_server(self, url: str, body: dict[str, Any]) -> dict[str, Any]:
-        """Ask your own server for a signature."""
+        """Ask your own server for a signature, once."""
         headers = {"Content-Type": "application/json", **self.auth_headers}
         async with httpx.AsyncClient() as client:
-            res = await client.post(url, json=body, headers=headers, timeout=10.0)
-        if res.status_code >= 400:
-            raise Exception(f"Auth failed: {res.status_code}")
-        signed: dict[str, Any] = res.json()
+            res = await client.post(url, json=body, headers=headers, timeout=self.connect_timeout or None)
+        if not res.is_success:
+            message = f"Auth failed: {res.status_code}"
+            if res.status_code >= 500 or res.status_code in (408, 429):
+                raise Exception(message)
+            raise _AuthRefused(message)
+        signed = res.json()
+        if not isinstance(signed, dict):
+            raise Exception("Auth response was invalid")
         return signed
 
     # ─── Keepalive ────────────────────────────────────────────────────────────
 
     async def listen(self) -> None:
         """
-        Block forever, keeping the connection alive with inactivity-based pings.
-        Sends a ping after ``activity_timeout`` seconds of silence and expects a
-        pong within ``pong_timeout`` seconds; reconnects if none arrives.
+        Keep the program running. Returns after ``disconnect()``, when your server
+        disconnected the user, or when ``max_retries`` is used up. A lost connection
+        does not end it.
 
         Call this at the end of your main() to prevent the program from exiting::
 
             await aw.listen()
         """
-        loop = asyncio.get_event_loop()
-        self._last_msg_time = loop.time()   # initialise so first tick is correct
-
-        while not self._stop:
-            if self.state != "connected" or self._ws is None:
-                await asyncio.sleep(0.5)
-                continue
-
-            elapsed   = loop.time() - self._last_msg_time
-            remaining = self.activity_timeout - elapsed
-
-            if remaining > 0:
-                # Sleep in short chunks so we react to _stop quickly
-                await asyncio.sleep(min(remaining, 1.0))
-                continue
-
-            # Inactivity timeout — send ping and wait for pong
-            self._pong_received.clear()
-            await self._raw_send({"event": "amarwave:ping", "data": {}})
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(self._pong_received.wait()),
-                    timeout=self.pong_timeout,
-                )
-                # Pong received — update the clock so we don't immediately ping again
-                self._last_msg_time = loop.time()
-            except asyncio.TimeoutError:
-                logger.warning("[AmarWave] Pong timeout — closing connection")
-                if self._ws:
-                    await self._ws.close()
-                # _on_close() / _schedule_reconnect() will handle the rest
-                return
+        await self._ended.wait()
 
     # ─── Utilities ────────────────────────────────────────────────────────────
 

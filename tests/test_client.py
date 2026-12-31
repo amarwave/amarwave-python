@@ -1,4 +1,5 @@
 """Offline tests: the connection is replaced by a fake, nothing reaches a server."""
+import asyncio
 import json
 
 import pytest
@@ -63,15 +64,18 @@ async def test_connecting_subscribes_once() -> None:
     aw = AmarWave(app_key="test-key", app_secret="test-secret")
     ws = FakeSocket()
 
-    async def fake_open() -> None:
+    async def fake_session() -> None:
         aw._ws = ws
         await aw._handle_message(
             {"event": "amarwave:connection_established", "data": {"socket_id": "1.2"}}
         )
 
-    aw._open = fake_open  # type: ignore[method-assign]
+        await asyncio.sleep(60)
+
+    aw._session = fake_session  # type: ignore[method-assign]
     await aw.subscribe("presence-room")
     assert len(ws.sent) == 1
+    await aw.disconnect()
 
 
 async def test_members() -> None:
@@ -135,6 +139,7 @@ async def test_signs_in_and_gets_user_events() -> None:
 
     aw._ask_server = ask  # type: ignore[method-assign]
     await aw.signin()
+    await asyncio.sleep(0.01)
     assert ws.sent == [{"event": "amarwave:signin", "data": {
         "auth": "test-key:1abe499751e2662e1149802e3e56e74b2418f089ac6ec6748e9421925482fd19", "user_data": '{"id": "7"}'}}]
 
@@ -154,7 +159,7 @@ async def test_signs_in_and_gets_user_events() -> None:
     assert got[-1] == ("error", "user sign-in failed")
 
     await aw._handle_message({"event": "amarwave:disconnected", "data": {"code": 4009}})
-    await aw._on_close()
+    aw._left()
     assert aw._stop and aw.user.id is None and aw._retries == 0
 
 

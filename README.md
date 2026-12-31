@@ -50,9 +50,10 @@ asyncio.run(main())
 | `auth_headers`        | dict  | `{}`             | Headers sent to the auth endpoint              |
 | `reconnect_delay`     | float | `1.0`            | Base reconnect delay in seconds                |
 | `max_reconnect_delay` | float | `30.0`           | Max reconnect delay in seconds                 |
-| `max_retries`         | int   | `5`              | Max reconnect attempts (0 = infinite)          |
-| `activity_timeout`    | float | `120.0`          | Seconds between keepalive pings                |
-| `pong_timeout`        | float | `30.0`           | Seconds to wait for pong before reconnecting   |
+| `max_retries`         | int   | `0`              | Max reconnect attempts (0 = never give up)     |
+| `activity_timeout`    | float | `25.0`           | Seconds between keepalive pings                |
+| `pong_timeout`        | float | `15.0`           | Seconds to wait for pong before reconnecting   |
+| `connect_timeout`     | float | `20.0`           | Seconds to wait for a new connection           |
 
 ### Clusters
 
@@ -97,6 +98,35 @@ aw.bind("connected",    lambda _: print(f"Connected: {aw.socket_id}"))
 aw.bind("disconnected", lambda _: print("Disconnected"))
 aw.bind("error",        lambda e: print(f"Error: {e}"))
 ```
+
+---
+
+## Bad network
+
+After a lost connection the package connects again by itself and never gives up. The wait grows from 1 to 30 seconds and is partly random. Then it subscribes again, signs the user in again and gets the events it missed. A dead connection is noticed after about 40 seconds. `listen()` keeps running all the time.
+
+When your program knows that the network is back, for example after a laptop was asleep, it need not wait for the next try:
+
+```python
+await aw.check_connection()  # True when the connection works; if not, it connects again now
+```
+
+`subscribe()` waits until the connection is open. To wait not longer than 10 seconds:
+
+```python
+try:
+    await asyncio.wait_for(aw.subscribe("public-chat"), 10)
+except asyncio.TimeoutError:
+    print("Offline. The channel is subscribed as soon as the connection is open.")
+
+ch = aw.channel("public-chat")
+```
+
+With `max_retries` above 0 the package stops after so many tries. Then `listen()` returns, and a waiting `subscribe()` raises `ConnectionError`.
+
+A channel or `aw.user` gets `error` when your auth endpoint cannot be reached; the package asks again. Only a refusal, such as 403, is final.
+
+An error in your own event function goes to the log `amarwave`, and the connection stays.
 
 ---
 
